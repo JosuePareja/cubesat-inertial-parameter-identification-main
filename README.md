@@ -4,51 +4,102 @@ This repository implements the two-stage **differential inertial-parameter ident
 
 The code performs a BASE campaign and a BASE+spacecraft campaign, reconstructs both estimates in the same canonical moving-mass configuration, and subtracts the BASE contribution to recover the spacecraft-only center-of-mass location and centroidal inertia tensor.
 
-## Reproduce the article results
+## Reproduce the numerical results
 
-Place all `.m` files in one MATLAB working directory and run:
+Place all `.m` files in one MATLAB working directory. The core function
+`run_identification_campaign.m` executes the complete two-stage identification
+sequence for one platform configuration. To recover spacecraft-only mass
+properties, run the BASE and BASE+CubeSat campaigns and pass their results to
+`extract_cubesat_parameters.m`.
+
+### Single-spacecraft experiment
+
+Open `base_cubesat_experiment.m` and select the desired spacecraft by changing
+`nombre_cubesat` to one of the following identifiers:
 
 ```matlab
-generate_final_article_results
+'INNOCUBE', 'TPA1', 'SOURCE', 'M3SAT', 'INFLATESAIL'
 ```
 
-The script:
+Run:
 
-1. loads the air-bearing platform, moving-mass, wheel, control, noise, and timing parameters;
-2. runs the complete two-stage BASE identification campaign;
-3. runs BASE+CubeSat campaigns for **InnoCube, TPA-1, SOURCE, M3Sat, and InflateSail**;
-4. reconstructs the two campaign estimates at the common air-bearing rotation center and canonical moving-mass configuration;
-5. extracts spacecraft-only first mass moment, center of mass, and inertia by differential subtraction;
-6. translates the extracted spacecraft inertia from the platform rotation center to the spacecraft center of mass;
-7. generates the main figures, CSV tables, LaTeX tables, and manuscript macros; and
-8. saves the full MATLAB workspace results for independent inspection.
-
-Outputs are written to:
-
-```text
-article_results/
+```matlab
+base_cubesat_experiment
 ```
 
-Typical files are:
+The script executes both campaigns, reconstructs the canonical estimates,
+extracts the spacecraft properties, displays the results and comparison plots,
+and saves the complete experiment to `resultado_experimento_BASE_<ID>.mat`.
+By default, it uses `rng('shuffle')`, so noisy estimates vary between runs.
+For additional diagnostic figures, CSV files, and a detailed numerical report,
+select the spacecraft in `base_cubesat_experiment_report.m` and run that script.
 
-```text
-fig_results_01_campaigns.png
-fig_results_02_vertical_compensation.png
-fig_results_03_second_excitation.png
-fig_results_04_innocube_final.png
+### Reproducible five-spacecraft validation
 
-table_innocube_final.csv
-table_innocube_final.tex
+The following MATLAB commands reproduce the identification workflow using a
+single BASE campaign, one loaded campaign per spacecraft, and fixed random
+seeds. They preserve the seed schedule of the original batch workflow.
 
-table_friction.csv
-table_friction.tex
+```matlab
+clear; clc; close all;
 
-table_multicubesat.csv
-table_multicubesat.tex
+validate_spacecraft_database();
+P_base = platform_parameters();
+A0 = actuator_torque_parameters();
+ids = {'INNOCUBE','TPA1','SOURCE','M3SAT','INFLATESAIL'};
+seed = 20261001;
 
-results_macros.tex
-complete_results.mat
+% Characterize the bare platform once.
+A_base = A0;
+A_base.rCMz_obj = A0.rCMz_obj_base;
+rng(seed,'twister');
+BASE = run_identification_campaign(P_base,A_base,'BASE');
+close all;
+
+% Repeat the same identification sequence with each mounted spacecraft.
+RESULTADOS = struct;
+COMBINADAS = struct;
+CUBESATS = struct;
+errors = zeros(numel(ids),4);
+for k = 1:numel(ids)
+    C = cubesat_parameters(ids{k});
+    P_comb = add_cubesat_to_platform(P_base,C);
+    A_comb = A0;
+    A_comb.rCMz_obj = A0.rCMz_obj_cubesat;
+    rng(seed+k,'twister');
+    S = run_identification_campaign(P_comb,A_comb,['BASE_' C.id]);
+    R = extract_cubesat_parameters(BASE,S,C);
+    CUBESATS.(C.id) = C;
+    COMBINADAS.(C.id) = S;
+    RESULTADOS.(C.id) = R;
+    errors(k,:) = [R.error_CM_norma_ideal_mm, ...
+                   R.error_CM_norma_medida_mm, ...
+                   R.error_J_F_ideal_pct, ...
+                   R.error_J_F_medida_pct];
+    close all;
+end
+
+T = table(ids(:),errors(:,1),errors(:,2),errors(:,3),errors(:,4), ...
+    'VariableNames',{'Spacecraft','CM_Ideal_mm','CM_Noisy_mm', ...
+    'Inertia_Ideal_pct','Inertia_Noisy_pct'});
+disp(T);
+writetable(T,'spacecraft_identification_errors.csv');
+save('complete_results.mat','BASE','COMBINADAS','CUBESATS', ...
+    'RESULTADOS','T','A0','seed');
 ```
+
+For each spacecraft, `RESULTADOS.(ID).TablaCM` and `RESULTADOS.(ID).TablaJ`
+contain the component-wise reference, ideal and noisy estimates. The fields
+`ideal.J_CM_C` and `medida.J_CM_C` contain the identified centroidal tensors
+in the spacecraft frame. Use the `error_J_F_*_pct` fields for the manuscript's
+centroidal inertia error metric (only the source-supported components are
+included). The BASE and loaded campaign structures contain the time histories,
+canonical estimates and stage-specific viscous-friction estimates.
+
+These commands reproduce the numerical identification workflow, not the
+original manuscript-specific LaTeX formatting or figure layouts. Numerical
+agreement with published values requires the same model and estimator revision,
+settings, random seeds and compatible MATLAB environment.
 
 ## Core methodology
 
@@ -128,7 +179,6 @@ The selected mounting orientation for each case gives a local CM displacement wi
 
 | File | Purpose |
 |---|---|
-| `generate_final_article_results.m` | Main article-results script. Runs one BASE and five BASE+CubeSat campaigns, creates figures/tables/macros, and saves the full results. |
 | `run_identification_campaign.m` | Executes the complete two-stage identification sequence for a platform configuration. |
 | `platform_parameters.m` | Defines rigid-platform, moving-mass, and reaction-wheel physical parameters. |
 | `actuator_torque_parameters.m` | Defines controllers, actuator limits, excitation profiles, noise, filtering, and timing. |
@@ -145,7 +195,7 @@ The selected mounting orientation for each case gives a local CM displacement wi
 
 ## Reproducibility
 
-`generate_final_article_results.m` sets deterministic MATLAB `twister` seeds for the BASE and each spacecraft campaign. The generated tables and macros are therefore reproducible when the same MATLAB version/model files are used.
+For reproducible noisy estimates, initialize the random-number generator before each campaign, as shown in the five-spacecraft example. The BASE seed is `20261001`; the loaded campaign seeds are `20261002` through `20261006` in the listed spacecraft order. The default single-spacecraft script uses a fresh random realization, and the report script initializes its seed once before both campaigns. These modes are suitable for exploring the method, but are not necessarily identical to the fixed-seed batch workflow. Changes to the reference tensors, measurement-noise treatment, or simulation settings require regenerating the numerical results and updating the manuscript accordingly.
 
 ## Data acknowledgement
 
